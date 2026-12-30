@@ -1,0 +1,141 @@
+DOCKER GUIDELINES - SUPPLY CHAIN CONTROL TOWER
+
+These steps use Windows PowerShell. This is a local synthetic demonstration,
+not a production procurement system. The role switch and X-Role header are not
+authentication. Do not expose the services or demo database credentials to
+untrusted networks.
+
+1. START DOCKER AND THE PROJECT
+
+Open Docker Desktop and wait until the engine is running. Open PowerShell:
+
+  Set-Location 'e:\Grade11_CS_Supply Chain Multi Agent System'
+  docker compose up -d --build
+  docker compose ps
+
+The first build may use network access for missing images or dependencies.
+Existing local images, layers, and the installed Ollama model are reused where
+available. Do not run an Ollama pull again if the model is already installed.
+PostgreSQL, MongoDB, and backend should show healthy; frontend should be up.
+Compose waits for the database and backend health checks at startup.
+
+Open http://localhost:5173 for the dashboard and
+http://localhost:8000/docs for interactive API documentation.
+Check the API from PowerShell:
+
+  Invoke-RestMethod http://localhost:8000/api/v1/health
+  Invoke-RestMethod http://localhost:8000/api/v1/runtime
+
+2. TEST THE THREE AGENT SCENARIOS
+
+The default is Template mode: no LLM calls are needed for the workflow.
+The dashboard role starts as Analyst. Click each scenario card:
+
+  A - Buffer absorbed: the pipeline ends after inventory assessment.
+  B - Port strike: a split procurement draft reaches PENDING_APPROVAL.
+  C - Capacity overload: INFEASIBLE is shown with a partial recommendation.
+
+Inspect Supplier risk, Inventory runway, Procurement plan, and expand Agent
+trace for node status, latency, token usage, cache hits, and solver status.
+Skipped pipeline stages did not run. Saved runs can be selected after reload.
+The data and model outputs are synthetic and are not calibrated for actual
+supplier decisions.
+
+3. TRY A CUSTOM ALERT AND HUMAN DECISION
+
+Select an available material/supplier combination. Enter a disruption with
+one explicit whole-number delay, for example:
+
+  Port strike causing a 12 day delay
+
+Click Run analysis. An ambiguous or missing duration returns a visible error.
+For a pending procurement draft, switch Viewing as to Procurement manager.
+You may review quantities and costs, approve, reject, or enter a new quantity
+and click Update draft. A modified draft requires a separate explicit approval.
+Approval changes saved orders and schedules receipts, so use synthetic drafts
+only. Rejection closes the draft. The Analyst role cannot perform decisions.
+Reload the page and use Saved runs to inspect persisted status.
+
+Older saved runs may not contain the new recorded buffer or supplier risk;
+the UI shows these as unavailable instead of inventing values. Risk-adjusted
+savings are not calculated because no baseline is provided.
+
+4. ENABLE AND CHECK THE EXISTING LOCAL OLLAMA MODEL
+
+Ollama runs on Windows, not as a Compose service. Check the existing model:
+
+  ollama list
+
+Confirm llama3.2:3b is listed. If Ollama is not running, start the Ollama
+application/service first. The backend reaches it at host.docker.internal:11434.
+In the same PowerShell window, enable LLM mode and recreate as needed:
+
+  $env:USE_LLM = 'true'
+  docker compose up -d --no-build --pull never
+  Invoke-RestMethod http://localhost:8000/api/v1/runtime
+
+Wait for backend health, then refresh the dashboard. Runtime should report
+ollama. Run A/B/C and inspect the trace and token counters. Model responses are
+validated; invalid responses use deterministic fallback, and generated
+explanations are assembled from verified solver facts. A cache hit can avoid
+a repeated extraction. Unknown usage is displayed when a transport error
+prevents measuring tokens. Individual model outputs and token targets cannot
+be guaranteed across all runs. To return to template mode:
+
+  $env:USE_LLM = 'false'
+  docker compose up -d --no-build --pull never
+
+The environment setting applies to the current PowerShell session. After
+switching modes, wait for the backend to become healthy and refresh the page.
+
+5. RUN TESTS
+
+Run the complete isolated backend suite inside a temporary container:
+
+  docker compose run --rm --no-deps -T --entrypoint python backend -m pytest -q
+
+The test fixtures use temporary SQLite databases, not the persistent Compose
+database. To check the frontend build on the host (dependencies must already
+be installed):
+
+  Set-Location 'e:\Grade11_CS_Supply Chain Multi Agent System\frontend'
+  npm run build
+  Set-Location 'e:\Grade11_CS_Supply Chain Multi Agent System'
+
+The current frontend build can emit a bundle-size warning.
+
+6. TROUBLESHOOTING
+
+  docker compose ps
+  docker compose logs --tail 100 backend
+  docker compose logs --tail 100 frontend
+  docker compose logs --tail 100 postgres mongo
+
+If the engine is starting, wait for Docker Desktop before running Compose.
+If ports 5173, 8000, 5432, or 27017 are occupied, resolve the conflict before
+starting. If runtime is unavailable in LLM mode, check Ollama is running and
+the existing model is listed. Return to template mode if needed. If a
+workflow reports missing history, existing databases are not automatically
+backfilled; use a separately configured empty database rather than resetting
+existing data. API docs provide response details for other errors.
+
+If an approval returns HTTP 202 with checkpoint_sync PENDING, the decision
+was saved and checkpoint recovery is pending. Inspect the workflow rather than
+submitting the decision again. Recovery retries, but a missing or inconsistent
+checkpoint needs investigation or restoration.
+
+7. STOP AND PRESERVE DATA
+
+  docker compose stop
+
+To start the stopped services again, use docker compose up -d. Named volumes
+retain PostgreSQL, MongoDB, checkpoints, and JSON fallback data. Do not run
+docker compose down -v or otherwise remove volumes unless you explicitly want
+to erase persisted data. Preserve both the relational database and checkpoint
+volume when backing up pending approvals.
+
+JSON fallback files coordinate cooperating processes sharing their lock file
+on supported local filesystems. Network filesystem and multi-host behavior
+have not been validated; fallback records are not replayed into MongoDB.
+Multi-host checkpoint recovery and production-data model validity are also
+not established.
